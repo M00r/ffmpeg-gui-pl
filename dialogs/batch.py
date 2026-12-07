@@ -4,7 +4,7 @@ from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QComboBox, QFileDialog, QListWidget, QListWidgetItem,
     QAbstractItemView, QGroupBox, QFormLayout, QSpinBox,
-    QLineEdit
+    QLineEdit, QCheckBox
 )
 
 
@@ -40,6 +40,7 @@ class BatchDialog(QDialog):
             "Konwertuj do .mp4",
             "Konwertuj do .mkv",
             "Konwertuj do .webm",
+            "Konwertuj do .mp3",
             "Wyodrębnij klatki I",
             "Wyodrębnij klatki P",
             "Wyodrębnij klatki B",
@@ -50,9 +51,10 @@ class BatchDialog(QDialog):
         self.combo_out.addItems(["PNG", "JPG"])
         form.addRow("Format klatek:", self.combo_out)
 
-        self.spin_parallel = QSpinBox()
-        self.spin_parallel.setRange(1, 4)
-        form.addRow("Równoległość:", self.spin_parallel)
+        self.chk_copy = QCheckBox("Konwersja bez rekompresji (szybko, -c copy) — tylko mp4/mkv")
+        self.chk_copy.setChecked(True)
+        form.addRow(self.chk_copy)
+
         layout.addWidget(box)
 
         row_out = QHBoxLayout()
@@ -94,6 +96,7 @@ class BatchDialog(QDialog):
             self.edit_out.setText(d)
 
     def get_tasks(self):
-        """Zwraca (pliki, katalog_wyjściowy, operacja)."""
+        """Zwraca (pliki, katalog_wyjściowy, operacja, format_klatek, kopiuj)."""
         files = [self.list.item(i).text() for i in range(self.list.count())]
-        return files, self.edit_out.text(), self.combo_op.currentText()
+        return (files, self.edit_out.text(), self.combo_op.currentText(),
+                self.combo_out.currentText().lower(), self.chk_copy.isChecked())

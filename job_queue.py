@@ -4,6 +4,7 @@ import subprocess
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from ffmpeg_runner import TIME_RE, _hms_to_seconds
+from proc_utils import no_window_kwargs, format_command
 
 
 class JobQueueWorker(QThread):
@@ -35,17 +36,19 @@ class JobQueueWorker(QThread):
 
             self.job_started.emit(idx, job.get("label", f"Zadanie {idx+1}"))
             cmd = job["cmd"]
+            self.job_log.emit(idx, "$ " + format_command(cmd))
             dur = job.get("duration", 0.0) or 0.0
             try:
                 self._proc = subprocess.Popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    universal_newlines=True, encoding="utf-8",
-                    errors="replace", bufsize=1
+                    stdin=subprocess.PIPE, universal_newlines=True, encoding="utf-8",
+                    errors="replace", bufsize=1, **no_window_kwargs()
                 )
                 for line in self._proc.stdout:
                     if self._stop:
-                        self._proc.terminate()
                         break
+                    if not line.strip():
+                        continue
                     # Pauza w trakcie zadania.
                     while self._pause and not self._stop:
                         self.msleep(150)
@@ -64,10 +67,24 @@ class JobQueueWorker(QThread):
         self.queue_finished.emit()
 
     def stop(self):
-        """Zatrzymuje całą kolejkę."""
+        """Zatrzymuje całą kolejkę (bieżące zadanie kończy łagodnie klawiszem 'q')."""
         self._stop = True
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
+        self._pause = False
+        p = self._proc
+        if p and p.poll() is None:
+            try:
+                p.stdin.write("q")
+                p.stdin.flush()
+            except Exception:
+                pass
+            import threading
+
+            def _kill_later():
+                try:
+                    p.wait(timeout=5)
+                except Exception:
+                    p.kill()
+            threading.Thread(target=_kill_later, daemon=True).start()
 
     def pause(self):
         """Wstrzymuje kolejkę."""

@@ -3,6 +3,8 @@
 import subprocess
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from proc_utils import no_window_kwargs
+
 
 class FFplayWorker(QThread):
     """Uruchamia ffplay i przekazuje jego wyjście do logu."""
@@ -18,7 +20,8 @@ class FFplayWorker(QThread):
         try:
             self._proc = subprocess.Popen(
                 self.command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                universal_newlines=True, encoding="utf-8", errors="replace"
+                stdin=subprocess.DEVNULL, universal_newlines=True,
+                encoding="utf-8", errors="replace", **no_window_kwargs()
             )
             for line in self._proc.stdout:
                 self.output.emit(line.rstrip())

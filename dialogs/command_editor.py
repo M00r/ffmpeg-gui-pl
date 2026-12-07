@@ -9,6 +9,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont
 
 from ffmpeg_runner import FFmpegWorker
+from proc_utils import format_command
 
 
 # Gotowe szablony poleceń.
@@ -16,23 +17,47 @@ COMMON_TEMPLATES = {
     "Konwersja MP4 → MKV (kopiuj)":
         "ffmpeg -y -i input.mp4 -c copy output.mkv",
     "Konwersja do H.264 CRF 23":
-        "ffmpeg -y -i input.mp4 -c:v libx264 -crf 23 -preset medium -c:a aac output.mp4",
+        "ffmpeg -y -i input.mp4 -c:v libx264 -crf 23 -preset medium -c:a aac -b:a 192k output.mp4",
+    "Konwersja do H.265 (HEVC) CRF 26":
+        "ffmpeg -y -i input.mp4 -c:v libx265 -crf 26 -preset medium -tag:v hvc1 -c:a copy output.mp4",
+    "Konwersja do AV1 (SVT-AV1)":
+        "ffmpeg -y -i input.mp4 -c:v libsvtav1 -crf 32 -preset 7 -c:a libopus -b:a 128k output.mkv",
+    "NVIDIA: H.265 sprzętowo (NVENC)":
+        "ffmpeg -y -hwaccel cuda -i input.mp4 -c:v hevc_nvenc -preset p5 -rc vbr -cq 26 -b:v 0 -c:a copy output.mp4",
+    "Intel: H.264 sprzętowo (QSV)":
+        "ffmpeg -y -hwaccel qsv -i input.mp4 -c:v h264_qsv -global_quality 23 -c:a copy output.mp4",
+    "AMD: H.264 sprzętowo (AMF)":
+        "ffmpeg -y -i input.mp4 -c:v h264_amf -rc cqp -qp_i 23 -qp_p 23 -c:a copy output.mp4",
     "Wyodrębnij klatki I":
-        "ffmpeg -y -i input.mp4 -vf \"select='eq(pict_type,I)'\" -vsync vfr klatka_%05d.png",
+        "ffmpeg -y -skip_frame nokey -i input.mp4 -vf \"select='eq(pict_type,I)'\" -fps_mode vfr klatka_%05d.png",
     "Wyodrębnij klatki P":
-        "ffmpeg -y -i input.mp4 -vf \"select='eq(pict_type,P)'\" -vsync vfr klatka_%05d.png",
+        "ffmpeg -y -i input.mp4 -vf \"select='eq(pict_type,P)'\" -fps_mode vfr klatka_%05d.png",
     "Wyodrębnij klatki B":
-        "ffmpeg -y -i input.mp4 -vf \"select='eq(pict_type,B)'\" -vsync vfr klatka_%05d.png",
+        "ffmpeg -y -i input.mp4 -vf \"select='eq(pict_type,B)'\" -fps_mode vfr klatka_%05d.png",
     "Co 1 sekundę":
         "ffmpeg -y -i input.mp4 -vf fps=1 klatka_%05d.png",
-    "Wizualizacja makrobloków":
-        "ffmpeg -y -debug vis_mb_type -i input.mp4 -c:v libx264 -crf 23 out.mp4",
     "Wizualizacja QP":
-        "ffmpeg -y -debug vis_qp -i input.mp4 -c:v libx264 -crf 23 out.mp4",
+        "ffmpeg -y -export_side_data +venc_params -i input.mp4 -vf codecview=qp=1 -c:v libx264 -crf 18 out.mp4",
     "Wektory ruchu":
         "ffmpeg -y -flags2 +export_mvs -i input.mp4 -vf codecview=mv=pf+bf+bb out.mp4",
-    "Zmiana rozdzielczości do 720p":
-        "ffmpeg -y -i input.mp4 -vf scale=1280:720 -c:v libx264 -crf 23 output.mp4",
+    "Zmiana rozdzielczości do 720p (z zachowaniem proporcji)":
+        "ffmpeg -y -i input.mp4 -vf scale=-2:720 -c:v libx264 -crf 23 -c:a copy output.mp4",
+    "Obrót o 90° w prawo":
+        "ffmpeg -y -i input.mp4 -vf transpose=1 -c:v libx264 -crf 20 -c:a copy output.mp4",
+    "Kadrowanie (crop) do 16:9":
+        "ffmpeg -y -i input.mp4 -vf \"crop=iw:iw*9/16\" -c:v libx264 -crf 20 -c:a copy output.mp4",
+    "Stabilizacja obrazu (deshake)":
+        "ffmpeg -y -i input.mp4 -vf deshake -c:v libx264 -crf 20 -c:a copy output.mp4",
+    "Odszumianie (hqdn3d)":
+        "ffmpeg -y -i input.mp4 -vf hqdn3d -c:v libx264 -crf 20 -c:a copy output.mp4",
+    "Normalizacja głośności (EBU R128)":
+        "ffmpeg -y -i input.mp4 -af loudnorm=I=-16:TP=-1.5:LRA=11 -c:v copy output.mp4",
+    "Wypal napisy do obrazu":
+        "ffmpeg -y -i input.mp4 -vf subtitles=napisy.srt -c:v libx264 -crf 20 -c:a copy output.mp4",
+    "Dodaj napisy jako ścieżkę (MKV)":
+        "ffmpeg -y -i input.mp4 -i napisy.srt -map 0 -map 1 -c copy -metadata:s:s:0 language=pol output.mkv",
+    "Znak wodny (logo w rogu)":
+        "ffmpeg -y -i input.mp4 -i logo.png -filter_complex \"overlay=W-w-10:H-h-10\" -c:a copy output.mp4",
     "Wyciągnij audio (MP3)":
         "ffmpeg -y -i input.mp4 -vn -c:a libmp3lame -b:a 192k audio.mp3",
     "Wyciągnij audio (bez rekompresji)":
@@ -41,8 +66,14 @@ COMMON_TEMPLATES = {
         "ffmpeg -y -ss 00:00:10 -to 00:00:30 -i input.mp4 -c copy wycinek.mp4",
     "Łączenie plików (lista.txt)":
         "ffmpeg -y -f concat -safe 0 -i lista.txt -c copy scalone.mp4",
-    "GIF z fragmentu":
-        "ffmpeg -y -ss 00:00:05 -t 3 -i input.mp4 -vf \"fps=12,scale=480:-1\" anim.gif",
+    "GIF z fragmentu (z paletą)":
+        "ffmpeg -y -ss 00:00:05 -t 3 -i input.mp4 -vf \"fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse\" anim.gif",
+    "Przyspieszenie 2× (obraz i dźwięk)":
+        "ffmpeg -y -i input.mp4 -filter_complex \"[0:v]setpts=0.5*PTS[v];[0:a]atempo=2.0[a]\" -map \"[v]\" -map \"[a]\" output.mp4",
+    "Miniatura (klatka z 5. sekundy)":
+        "ffmpeg -y -ss 5 -i input.mp4 -frames:v 1 -update 1 miniatura.jpg",
+    "Transkrypcja mowy na napisy (whisper, FFmpeg 8+)":
+        "ffmpeg -i input.mp4 -vn -af \"whisper=model=ggml-base.bin:language=pl:destination=napisy.srt:format=srt\" -f null -",
 }
 
 
@@ -81,7 +112,7 @@ class CommandEditorDialog(QDialog):
         f.setStyleHint(QFont.Monospace)
         self.edit.setFont(f)
         self.edit.setPlainText(
-            f"{self.ffmpeg_path} -y -i input.mp4 -c:v libx264 -crf 23 -c:a aac output.mp4"
+            f"{format_command([self.ffmpeg_path])} -y -i input.mp4 -c:v libx264 -crf 23 -c:a aac output.mp4"
         )
         rv.addWidget(self.edit, 1)
 
@@ -127,11 +158,11 @@ class CommandEditorDialog(QDialog):
         if not item:
             return
         text = COMMON_TEMPLATES[item.text()]
-        text = text.replace("ffmpeg", self.ffmpeg_path, 1)
+        text = text.replace("ffmpeg", format_command([self.ffmpeg_path]), 1)
         self.edit.setPlainText(text)
 
     def insert_ffmpeg(self):
-        self.edit.insertPlainText(" " + self.ffmpeg_path + " ")
+        self.edit.insertPlainText(" " + format_command([self.ffmpeg_path]) + " ")
 
     def insert_input(self):
         p, _ = QFileDialog.getOpenFileName(self, "Plik wejściowy", "", "Wszystkie (*)")

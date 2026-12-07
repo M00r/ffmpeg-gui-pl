@@ -3,7 +3,7 @@
 ; Kompilacja: ISCC.exe installer\ffmpeg_gui.iss
 
 #define MyAppName "FFmpeg GUI PL"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Iwo"
 #define MyAppURL "https://github.com/M00r/ffmpeg-gui-pl"
 #define MyAppExeName "FFmpegGUI.exe"

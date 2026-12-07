@@ -5,6 +5,9 @@ ffmpeg_gui/
 ├── presets.py
 ├── version.py
 ├── ffmpeg_runner.py
+├── ffmpeg_caps.py                    (odczyt możliwości FFmpeg)
+├── ffmpeg_update.py                  (pobieranie nowego FFmpeg)
+├── proc_utils.py
 ├── ffplay_runner.py
 ├── job_queue.py
 ├── updater.py
@@ -27,12 +30,15 @@ ffmpeg_gui/
 │   ├── debug_vis.py
 │   ├── batch.py
 │   ├── command_editor.py
+│   ├── command_builder.py            (kreator — wszystkie funkcje)
+│   ├── ffmpeg_update_dialog.py
 │   ├── play_dialog.py
 │   ├── plugins_dialog.py
 │   └── update_dialog.py
 ├── widgets/
 │   ├── __init__.py
 │   ├── progress_bar.py
+│   ├── option_form.py
 │   ├── frame_preview.py
 │   └── job_queue_widget.py
 └── plugins/

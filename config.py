@@ -5,8 +5,7 @@ import json
 import shutil
 from pathlib import Path
 
-APP_NAME = "FFmpeg GUI PL"
-APP_VERSION = "1.0.0"
+from version import APP_NAME, APP_VERSION  # jedno źródło wersji
 
 # Katalog konfiguracji w katalogu domowym użytkownika.
 CONFIG_DIR = Path.home() / ".ffmpeg_gui_pl"

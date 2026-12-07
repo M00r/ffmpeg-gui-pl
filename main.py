@@ -18,7 +18,8 @@ from config import (
     list_profiles, load_profile, save_profile, delete_profile
 )
 from theme import apply_theme
-from ffmpeg_runner import FFmpegWorker, probe_video_info, get_duration
+from ffmpeg_runner import FFmpegWorker, probe_video_info, get_duration, effective_duration
+from ffmpeg_caps import FFmpegCaps
 from checksum import compute_directory_checksums
 from updater import UpdateChecker
 from widgets.progress_bar import ProgressWidget
@@ -34,6 +35,8 @@ from dialogs.command_editor import CommandEditorDialog
 from dialogs.play_dialog import PlayDialog
 from dialogs.plugins_dialog import PluginsDialog
 from dialogs.update_dialog import UpdateDialog
+from dialogs.command_builder import CommandBuilderDialog
+from dialogs.ffmpeg_update_dialog import FFmpegUpdateDialog
 from settings_dialog import SettingsDialog
 from plugins.loader import load_plugin_presets
 
@@ -58,6 +61,7 @@ class MainWindow(QMainWindow):
         self.update_info = None
         self._last_output_dir = None
         self._plugin_items = {}
+        self._builder = None
 
         self._build_menu()
         self._build_ui()
@@ -66,6 +70,11 @@ class MainWindow(QMainWindow):
         # Auto-sprawdzanie aktualizacji po 2 sekundach.
         if self.cfg.get("auto_check_updates", True):
             QTimer.singleShot(2000, lambda: self.check_updates(silent=True))
+
+    @property
+    def caps(self):
+        """Możliwości zainstalowanego FFmpeg (kodery, filtry, opcje)."""
+        return FFmpegCaps.get(self.ffmpeg) if self.ffmpeg else None
 
     # ---------------- MENU ----------------
     def _act(self, text, slot, shortcut=None):
@@ -86,6 +95,8 @@ class MainWindow(QMainWindow):
         m_file.addAction(self._act("Zakończ", self.close, "Ctrl+Q"))
 
         m_tools = mb.addMenu("Narzędzia")
+        m_tools.addAction(self._act("Kreator poleceń — wszystkie funkcje FFmpeg…",
+                                    self.open_builder, "Ctrl+K"))
         m_tools.addAction(self._act("Edytor poleceń FFmpeg…", self.open_command_editor, "Ctrl+E"))
         m_tools.addAction(self._act("Odtwarzacz FFplay…", self.open_play, "Ctrl+P"))
         m_tools.addAction(self._act("Przetwarzanie wsadowe…", self.open_batch))
@@ -106,7 +117,9 @@ class MainWindow(QMainWindow):
         m_prof.addAction(self._act("Usuń profil…", self.delete_profile_dialog))
 
         m_help = mb.addMenu("Pomoc")
-        m_help.addAction(self._act("Sprawdź aktualizacje…", lambda: self.check_updates(False)))
+        m_help.addAction(self._act("Sprawdź aktualizacje programu…", lambda: self.check_updates(False)))
+        m_help.addAction(self._act("Aktualizuj FFmpeg…", self.open_ffmpeg_update))
+        m_help.addAction(self._act("Informacje o zainstalowanym FFmpeg", self.show_ffmpeg_info))
         m_help.addSeparator()
         m_help.addAction(self._act("O programie", self.show_about))
 
@@ -196,6 +209,17 @@ class MainWindow(QMainWindow):
         t = self.tree
         t.clear()
 
+        # 0. Kreator — wszystkie funkcje.
+        bld = QTreeWidgetItem(t, ["0. Kreator poleceń — wszystkie funkcje FFmpeg"])
+        for kind, label in [
+            ("builder", "Otwórz kreator (kodery, filtry, kontenery, wszystkie opcje)…"),
+            ("ffmpeg_info", "Informacje o zainstalowanym FFmpeg"),
+            ("ffmpeg_update", "Aktualizuj FFmpeg do najnowszej wersji…"),
+        ]:
+            it = QTreeWidgetItem(bld, [label])
+            it.setData(0, Qt.UserRole, (kind, None))
+        bld.setExpanded(True)
+
         # 1. Konwersja.
         conv = QTreeWidgetItem(t, ["1. Konwersja formatów (kontenery)"])
         for fmt, label in [
@@ -233,7 +257,7 @@ class MainWindow(QMainWindow):
         it.setData(0, Qt.UserRole, ("range", None))
 
         by_dbg = QTreeWidgetItem(fr, ["2.3 Wizualizacja debugowa"])
-        it = QTreeWidgetItem(by_dbg, ["Wizualizacja wartości QP (wymaga FFmpeg nightly)"])
+        it = QTreeWidgetItem(by_dbg, ["Wizualizacja wartości QP (codecview)"])
         it.setData(0, Qt.UserRole, ("debug", "qp"))
         by_type.setExpanded(True)
 
@@ -305,6 +329,15 @@ class MainWindow(QMainWindow):
         if kind == "plugin_run":
             self._run_plugin_preset(param)
             return
+        if kind == "ffmpeg_update":
+            self.open_ffmpeg_update()
+            return
+        if kind == "ffmpeg_info":
+            self.show_ffmpeg_info()
+            return
+        if kind == "builder":
+            self.open_builder()
+            return
 
         if not self.ffmpeg:
             QMessageBox.critical(self, "Brak FFmpeg",
@@ -321,14 +354,22 @@ class MainWindow(QMainWindow):
         }
         dlg = dlg_map.get(kind, lambda: None)()
         if dlg and dlg.exec_() == QDialog.Accepted:
-            cmd = dlg.get_command(self.ffmpeg)
-            out = getattr(dlg, "output_path", "")
-            if out:
-                if os.path.isdir(out):
-                    self.preview.set_dir(out)
-                elif kind in ("frame_type", "interval", "range"):
-                    self.preview.set_dir(os.path.dirname(out))
-            self.start_ffmpeg(cmd)
+            if hasattr(dlg, "get_commands"):
+                cmds = dlg.get_commands(self.ffmpeg)
+            else:
+                cmds = [dlg.get_command(self.ffmpeg)]
+            # Podgląd klatek: pokaż katalog z wynikami pierwszego pliku.
+            if kind in ("frame_type", "interval", "range") and cmds:
+                self.preview.set_dir(os.path.dirname(cmds[0][-1]))
+            if len(cmds) == 1:
+                self.start_ffmpeg(cmds[0])
+            else:
+                # Wiele plików — wszystkie trafiają do kolejki i startują od razu.
+                for c in cmds:
+                    inp = c[c.index("-i") + 1] if "-i" in c else ""
+                    self.add_command_to_queue(os.path.basename(inp), c, show=False)
+                self.tabs.setCurrentWidget(self.queue)
+                self.queue.start_queue()
 
     # ---------------- URUCHOMIENIE FFMPEG ----------------
     def start_ffmpeg(self, cmd):
@@ -339,7 +380,7 @@ class MainWindow(QMainWindow):
         dur = 0.0
         if "-i" in cmd:
             inp = cmd[cmd.index("-i") + 1]
-            dur = get_duration(self.ffprobe, inp)
+            dur = effective_duration(cmd, get_duration(self.ffprobe, inp))
 
         # Zapamiętaj katalog wyjściowy do generowania sum.
         self._last_output_dir = None
@@ -360,6 +401,16 @@ class MainWindow(QMainWindow):
         self.worker.start()
         self.btn_stop.setEnabled(True)
         self.statusBar().showMessage("Przetwarzanie…")
+
+    def add_command_to_queue(self, label: str, cmd: list, show: bool = True):
+        """Dodaje gotowe polecenie do kolejki zadań."""
+        dur = 0.0
+        if "-i" in cmd:
+            dur = effective_duration(cmd, get_duration(self.ffprobe, cmd[cmd.index("-i") + 1]))
+        self.queue.add_job(label or "Zadanie", cmd, dur)
+        if show:
+            self.tabs.setCurrentWidget(self.queue)
+            self.statusBar().showMessage(f"Dodano do kolejki: {label}")
 
     def on_progress(self, line):
         self.log.append(line)
@@ -445,6 +496,7 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         dlg = SettingsDialog(self)
         if dlg.exec_() == QDialog.Accepted:
+            FFmpegCaps.invalidate()
             self.cfg = load_config()
             apply_theme(QApplication.instance(), self.cfg.get("theme", "light"))
             self.ffmpeg = resolve_ffmpeg(self.cfg)
@@ -457,27 +509,93 @@ class MainWindow(QMainWindow):
         dlg = BatchDialog(self)
         if dlg.exec_() != QDialog.Accepted:
             return
-        files, out_dir, op = dlg.get_tasks()
+        files, out_dir, op, frame_fmt, copy = dlg.get_tasks()
         if not files or not out_dir:
             QMessageBox.warning(self, "Brak danych", "Wybierz pliki i katalog.")
+            return
+        if not self.ffmpeg:
+            QMessageBox.critical(self, "Brak FFmpeg", "Nie znaleziono ffmpeg.")
             return
         for f in files:
             base = os.path.splitext(os.path.basename(f))[0]
             if op.startswith("Konwertuj"):
                 ext = op.split(".")[-1]
                 out = os.path.join(out_dir, f"{base}.{ext}")
-                cmd = [self.ffmpeg, "-y", "-i", f, "-c", "copy", out]
+                if os.path.normcase(os.path.abspath(out)) == os.path.normcase(os.path.abspath(f)):
+                    out = os.path.join(out_dir, f"{base}_konwersja.{ext}")
+                cmd = [self.ffmpeg, "-hide_banner", "-y", "-i", f]
+                if ext == "mp3":
+                    cmd += ["-vn", "-c:a", "libmp3lame", "-q:a", "2"]
+                elif ext == "webm":
+                    # WebM przyjmuje tylko VP8/VP9/AV1 + Opus/Vorbis — kopiowanie H.264 by nie zadziałało.
+                    cmd += ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
+                            "-c:a", "libopus", "-b:a", "128k"]
+                elif copy:
+                    cmd += ["-map", "0", "-c", "copy"]
+                    if ext == "mp4":
+                        cmd += ["-c:s", "mov_text"]
+                else:
+                    cmd += ["-c:v", "libx264", "-crf", "20", "-preset", "medium",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]
+                if ext == "mp4":
+                    cmd += ["-movflags", "+faststart"]
+                cmd.append(out)
             else:
                 ft = op.split()[-1]
                 sub = os.path.join(out_dir, base)
                 os.makedirs(sub, exist_ok=True)
-                pat = os.path.join(sub, f"{base}_{ft}_%05d.png")
-                cmd = [self.ffmpeg, "-y", "-i", f,
-                       "-vf", f"select='eq(pict_type,{ft})'",
-                       "-vsync", "vfr", pat]
-            dur = get_duration(self.ffprobe, f)
-            self.queue.add_job(f"{base} — {op}", cmd, dur)
+                pat = os.path.join(sub, f"{base}_{ft}_%05d.{frame_fmt}")
+                cmd = [self.ffmpeg, "-hide_banner", "-y"]
+                if ft == "I":
+                    cmd += ["-skip_frame", "nokey"]
+                cmd += ["-i", f, "-vf", f"select='eq(pict_type,{ft})'", "-fps_mode", "vfr"]
+                if frame_fmt == "jpg":
+                    cmd += ["-q:v", "2"]
+                cmd.append(pat)
+            self.add_command_to_queue(f"{base} — {op}", cmd, show=False)
         self.tabs.setCurrentWidget(self.queue)
+
+    def open_builder(self):
+        """Otwiera kreator poleceń (okno niemodalne — można pracować dalej)."""
+        if not self.ffmpeg:
+            QMessageBox.critical(self, "Brak FFmpeg",
+                                 "Nie znaleziono ffmpeg. Ustaw ścieżkę w Ustawieniach "
+                                 "albo użyj Pomoc → Aktualizuj FFmpeg.")
+            return
+        if self._builder is None or self._builder.ffmpeg != self.ffmpeg:
+            self._builder = CommandBuilderDialog(self, self.ffmpeg)
+        self._builder.show()
+        self._builder.raise_()
+        self._builder.activateWindow()
+
+    def open_ffmpeg_update(self):
+        """Pobiera i instaluje najnowszy FFmpeg, potem przełącza program na niego."""
+        dlg = FFmpegUpdateDialog(self, self.ffmpeg or "")
+        if dlg.exec_() == QDialog.Accepted:
+            self.cfg = load_config()
+            self.ffmpeg = resolve_ffmpeg(self.cfg)
+            self.ffprobe = resolve_ffprobe(self.cfg)
+            self.ffplay = resolve_ffplay(self.cfg)
+            self._builder = None
+            self._refresh_info()
+            self.show_ffmpeg_info()
+
+    def show_ffmpeg_info(self):
+        """Wypisuje w logu wersję i możliwości zainstalowanego FFmpeg."""
+        if not self.ffmpeg:
+            QMessageBox.warning(self, "Brak FFmpeg", "Nie znaleziono ffmpeg.")
+            return
+        c = self.caps
+        self.log.append("—" * 60)
+        self.log.append(c.version_line())
+        self.log.append(f"Ścieżka: {self.ffmpeg}")
+        self.log.append(
+            f"Kodery wideo: {len(c.encoders('V'))}, audio: {len(c.encoders('A'))}, "
+            f"napisów: {len(c.encoders('S'))} | filtry: {len(c.filters())} | "
+            f"kontenery: {len(c.muxers())}")
+        self.log.append("Akceleracja sprzętowa: " + (", ".join(c.hwaccels()) or "brak"))
+        self.log.append(c.buildconf())
+        self.tabs.setCurrentIndex(0)
 
     def open_command_editor(self):
         CommandEditorDialog(self, self.ffmpeg or "ffmpeg",
@@ -511,7 +629,7 @@ class MainWindow(QMainWindow):
         dur = 0.0
         if "-i" in parts:
             dur = get_duration(self.ffprobe, parts[parts.index("-i") + 1])
-        self.queue.add_job(os.path.basename(last_cmd)[:80] or "Zadanie", parts, dur)
+        self.queue.add_job(os.path.basename(parts[-1])[:80] or "Zadanie", parts, dur)
         self.tabs.setCurrentWidget(self.queue)
         QMessageBox.information(self, "Dodano", "Polecenie dodane do kolejki.")
 
@@ -539,9 +657,13 @@ class MainWindow(QMainWindow):
         base = os.path.splitext(os.path.basename(in_file))[0]
         out_file = os.path.join(out_dir, f"{base}.{ext}")
 
-        # Podstawienie {input} i {output} w poleceniu.
-        cmd = [c.format(input=in_file, output=out_file, ffmpeg=self.ffmpeg)
-               for c in data.get("cmd", [])]
+        # Podstawienie {input}, {output} i {ffmpeg} w poleceniu
+        # (replace zamiast format — filtry mogą zawierać nawiasy klamrowe).
+        cmd = [c.replace("{input}", in_file).replace("{output}", out_file)
+                .replace("{ffmpeg}", self.ffmpeg) for c in data.get("cmd", [])]
+        # Pierwszy element "ffmpeg" → ścieżka z ustawień (gdy ffmpeg nie jest w PATH).
+        if cmd and cmd[0].lower() in ("ffmpeg", "ffmpeg.exe"):
+            cmd[0] = self.ffmpeg
         if not cmd:
             QMessageBox.warning(self, "Błąd wtyczki", "Preset nie zawiera polecenia.")
             return
@@ -642,9 +764,12 @@ class MainWindow(QMainWindow):
             self, "O programie",
             f"<b>{APP_NAME}</b> v{APP_VERSION}<br><br>"
             "GUI do FFmpeg po polsku:<br>"
+            "• kreator poleceń ze wszystkimi koderami, filtrami, kontenerami i opcjami "
+            "zainstalowanego FFmpeg<br>"
+            "• aktualizacja samego FFmpeg jednym kliknięciem<br>"
             "• konwersja kontenerów z presetami<br>"
             "• wyodrębnianie klatek I/P/B, interwały, zakresy<br>"
-            "• wizualizacja makrobloków, QP, wektorów ruchu<br>"
+            "• wizualizacja QP i wektorów ruchu<br>"
             "• przetwarzanie wsadowe<br>"
             "• kolejka zadań z pauzą/stopem<br>"
             "• edytor poleceń FFmpeg<br>"

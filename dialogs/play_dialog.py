@@ -47,11 +47,11 @@ class PlayDialog(QDialog):
         form.addRow("Filtr wideo (-vf):", self.edit_filter)
 
         self.edit_flags2 = QLineEdit()
-        self.edit_flags2.setPlaceholderText("np. +export_mvs")
+        self.edit_flags2.setPlaceholderText("np. +export_mvs (razem z filtrem codecview=mv=pf+bf+bb)")
         form.addRow("-flags2:", self.edit_flags2)
 
         self.edit_debug = QLineEdit()
-        self.edit_debug.setPlaceholderText("np. vis_mb_type lub vis_qp")
+        self.edit_debug.setPlaceholderText("np. mb_type (wynik w logu) — wizualizacje vis_* usunięto z FFmpeg")
         form.addRow("-debug:", self.edit_debug)
         layout.addWidget(box)
 

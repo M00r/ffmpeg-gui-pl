@@ -1,7 +1,8 @@
-# Wizualizacja debugowa: QP (jeśli obsługiwane) oraz wektory ruchu.
-# Uwaga: FFmpeg 7.1.1 nie obsługuje już -debug vis_mb_type.
-# Wizualizacja QP dla H.264 wymaga FFmpeg z czerwca 2025 (nightly).
-# Wektory ruchu działają stabilnie we wszystkich wersjach 6.x/7.x.
+# Wizualizacja debugowa: QP oraz wektory ruchu (filtr codecview).
+# Stare opcje -debug vis_qp / vis_mb_type zostały usunięte z FFmpeg dawno temu.
+# Obecnie QP pokazuje się przez: -export_side_data +venc_params + codecview=qp=1
+# (działa w FFmpeg 8.x i 9.x dla H.264, HEVC, VP9, MPEG-2…).
+# Wektory ruchu: -flags2 +export_mvs + codecview=mv=… (H.264, MPEG-2/4).
 
 import os
 from PyQt5.QtWidgets import (
@@ -14,7 +15,7 @@ from .base import BaseDialog
 class DebugVisDialog(BaseDialog):
     """
     Tryby:
-    - 'qp' : wizualizacja QP (codecview=qp=1 + export_side_data)
+    - 'qp' : wizualizacja QP (codecview=qp=1 + -export_side_data +venc_params)
     - 'mv' : wektory ruchu (codecview=mv=pf+bf+bb)
     """
 
@@ -55,9 +56,9 @@ class DebugVisDialog(BaseDialog):
         form.addRow("CRF:", self.spin_crf)
 
         info = QLabel(
-            "<i>Wizualizacja QP dla H.264 wymaga FFmpeg zawierającego "
-            "poprawkę z czerwca 2025. W standardowym FFmpeg 7.1.1 "
-            "nakładka QP może się nie pojawić.</i>"
+            "<i>Jaśniejsze bloki = wyższe QP (mocniejsza kompresja). Działa z dekoderami "
+            "eksportującymi parametry kodowania (H.264, HEVC, VP9, MPEG-2). "
+            "Wymaga FFmpeg 8.0 lub nowszego dla pełnej obsługi H.264.</i>"
         )
         info.setWordWrap(True)
         form.addRow(info)
@@ -66,13 +67,16 @@ class DebugVisDialog(BaseDialog):
 
     def _command_qp(self, ffmpeg_path: str, in_file: str, out_file: str) -> list:
         """Buduje polecenie dla trybu QP."""
+        codec = self.combo_outcodec.currentText()
+        quality = (["-q:v", str(max(1, min(31, self.spin_crf.value() // 5 or 1)))]
+                   if codec == "mpeg4" else ["-crf", str(self.spin_crf.value())])
         return [
-            ffmpeg_path, "-y",
-            "-export_side_data", "4",   # eksport tabeli QP
+            ffmpeg_path, "-hide_banner", "-y",
+            "-export_side_data", "+venc_params",   # eksport QP z dekodera (opcja wejścia)
             "-i", in_file,
             "-vf", "codecview=qp=1",
-            "-c:v", self.combo_outcodec.currentText(),
-            "-crf", str(self.spin_crf.value()),
+            "-c:v", codec, *quality,
+            "-c:a", "copy",
             out_file,
         ]
 
@@ -115,10 +119,11 @@ class DebugVisDialog(BaseDialog):
         mv = "+".join(opts) if opts else "pf"
 
         return [
-            ffmpeg_path, "-y",
+            ffmpeg_path, "-hide_banner", "-y",
             "-flags2", "+export_mvs",
             "-i", in_file,
             "-vf", f"codecview=mv={mv}",
+            "-c:a", "copy",
             out_file,
         ]
 

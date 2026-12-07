@@ -1,5 +1,5 @@
 # Wersja aplikacji — podbijaj przy każdym wydaniu.
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_NAME = "FFmpeg GUI PL"
 
 # Repozytorium GitHub, z którego pobieramy aktualizacje.

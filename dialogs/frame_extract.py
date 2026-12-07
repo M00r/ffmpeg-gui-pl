@@ -41,21 +41,27 @@ class FrameTypeDialog(BaseDialog):
         """Zwraca rozszerzenie pliku wynikowego."""
         return {"PNG": "png", "JPG": "jpg", "BMP": "bmp"}[self.combo_fmt.currentText()]
 
+    def get_commands(self, ffmpeg_path: str) -> list:
+        """Polecenie dla każdego wybranego pliku."""
+        return [self._command_for(ffmpeg_path, f) for f in self.input_files]
+
     def get_command(self, ffmpeg_path: str) -> list:
-        in_file = self.input_files[0]
+        return self._command_for(ffmpeg_path, self.input_files[0])
+
+    def _command_for(self, ffmpeg_path: str, in_file: str) -> list:
         base = os.path.splitext(os.path.basename(in_file))[0]
         out_dir = os.path.join(self.output_path, base)
         os.makedirs(out_dir, exist_ok=True)
         ext = self._ext()
         pattern = os.path.join(out_dir, f"{base}_{self.frame_type}_%05d.{ext}")
 
-        cmd = [ffmpeg_path, "-y"]
+        cmd = [ffmpeg_path, "-hide_banner", "-y"]
         # Szybki tryb dla klatek I — pomija dekodowanie klatek niekluczowych.
         if self.frame_type == "I" and self.chk_fast.isChecked():
             cmd += ["-skip_frame", "nokey"]
         cmd += ["-i", in_file,
                 "-vf", f"select='eq(pict_type,{self.frame_type})'",
-                "-vsync", "vfr"]
+                "-fps_mode", "vfr"]
         if ext in ("jpg", "jpeg"):
             cmd += ["-q:v", str(self.spin_quality.value())]
         cmd.append(pattern)
@@ -93,9 +99,15 @@ class IntervalDialog(BaseDialog):
         self.add_output_dir_row("Katalog docelowy:")
         self.add_run_buttons()
 
+    def get_commands(self, ffmpeg_path: str) -> list:
+        """Polecenie dla każdego wybranego pliku."""
+        return [self._command_for(ffmpeg_path, f) for f in self.input_files]
+
     def get_command(self, ffmpeg_path: str) -> list:
+        return self._command_for(ffmpeg_path, self.input_files[0])
+
+    def _command_for(self, ffmpeg_path: str, in_file: str) -> list:
         mode = "frames" if self.radio_frames.isChecked() else "seconds"
-        in_file = self.input_files[0]
         base = os.path.splitext(os.path.basename(in_file))[0]
         out_dir = os.path.join(self.output_path, base)
         os.makedirs(out_dir, exist_ok=True)
@@ -103,8 +115,11 @@ class IntervalDialog(BaseDialog):
         pattern = os.path.join(out_dir, f"{base}_%05d.{ext}")
         vf = (f"select='not(mod(n\\,{self.spin.value()}))'"
               if mode == "frames" else f"fps=1/{self.spin.value()}")
-        return [ffmpeg_path, "-y", "-i", in_file, "-vf", vf,
-                "-vsync", "vfr", pattern]
+        cmd = [ffmpeg_path, "-hide_banner", "-y", "-i", in_file, "-vf", vf,
+               "-fps_mode", "vfr"]
+        if ext == "jpg":
+            cmd += ["-q:v", "2"]
+        return cmd + [pattern]
 
 
 class RangeDialog(BaseDialog):
@@ -147,8 +162,20 @@ class RangeDialog(BaseDialog):
         pattern = os.path.join(out_dir, f"{base}_%05d.{ext}")
         start = self.time_start.time().toString("HH:mm:ss")
         end = self.time_end.time().toString("HH:mm:ss")
-        return [ffmpeg_path, "-y", "-ss", start, "-to", end, "-i", in_file,
-                "-vf", f"fps={self.spin_fps.value()}", pattern]
+        cmd = [ffmpeg_path, "-hide_banner", "-y", "-ss", start, "-to", end, "-i", in_file,
+               "-vf", f"fps={self.spin_fps.value()}"]
+        if ext == "jpg":
+            cmd += ["-q:v", "2"]
+        return cmd + [pattern]
+
+    def validate(self):
+        if not super().validate():
+            return False
+        if self.time_end.time() <= self.time_start.time():
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "Zły zakres", "Koniec musi być późniejszy niż start.")
+            return False
+        return True
 
 
 class SingleFrameDialog(BaseDialog):
@@ -187,9 +214,9 @@ class SingleFrameDialog(BaseDialog):
             out += ".png"
         if self.radio_time.isChecked():
             t = self.time_edit.time().toString("HH:mm:ss.zzz")
-            return [ffmpeg_path, "-y", "-ss", t, "-i", self.input_files[0],
-                    "-frames:v", "1", out]
+            return [ffmpeg_path, "-hide_banner", "-y", "-ss", t, "-i", self.input_files[0],
+                    "-frames:v", "1", "-update", "1", out]
         n = self.spin_num.value()
-        return [ffmpeg_path, "-y", "-i", self.input_files[0],
+        return [ffmpeg_path, "-hide_banner", "-y", "-i", self.input_files[0],
                 "-vf", f"select='eq(n\\,{n})'",
-                "-vsync", "vfr", "-frames:v", "1", out]
+                "-fps_mode", "vfr", "-frames:v", "1", "-update", "1", out]

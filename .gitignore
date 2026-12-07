@@ -1,0 +1,11 @@
+# Pliki tymczasowe Pythona
+__pycache__/
+*.pyc
+
+# Wyniki budowania (PyInstaller, Inno Setup)
+build/
+dist/
+
+# Pliki edytorów
+*.swp
+.vscode/

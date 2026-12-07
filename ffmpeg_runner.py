@@ -4,9 +4,11 @@ import subprocess
 import re
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from proc_utils import no_window_kwargs, format_command
+
 
 # Wzorce do parsowania postępu i czasu trwania pliku.
-TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
+TIME_RE = re.compile(r"time=(-?\d+):(\d+):(\d+(?:\.\d+)?)")
 DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)")
 
 
@@ -23,7 +25,8 @@ def get_duration(ffprobe: str, input_file: str) -> float:
         r = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", input_file],
-            capture_output=True, text=True, encoding="utf-8", errors="replace"
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=30, **no_window_kwargs()
         )
         return float(r.stdout.strip()) if r.stdout.strip() else 0.0
     except Exception:
@@ -37,11 +40,53 @@ def probe_video_info(ffprobe_path: str, input_file: str) -> str:
     try:
         r = subprocess.run(
             [ffprobe_path, "-v", "error", "-show_format", "-show_streams", input_file],
-            capture_output=True, text=True, encoding="utf-8", errors="replace"
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=60, **no_window_kwargs()
         )
-        return r.stdout
+        return r.stdout or r.stderr
     except Exception as e:
         return f"Błąd ffprobe: {e}"
+
+
+def _parse_time(t: str) -> float:
+    """Zamienia '90', '1:30', '00:01:30.5' na sekundy."""
+    try:
+        parts = [float(x) for x in t.split(":")]
+    except ValueError:
+        return 0.0
+    sec = 0.0
+    for p in parts:
+        sec = sec * 60 + p
+    return sec
+
+
+def effective_duration(cmd: list, input_duration: float) -> float:
+    """
+    Czas, jaki faktycznie zostanie przetworzony — uwzględnia -t, -to i -ss,
+    żeby pasek postępu nie kończył się np. na 10%, gdy wycinamy fragment.
+    """
+    dur = input_duration
+    try:
+        i_idx = cmd.index("-i")
+    except ValueError:
+        i_idx = len(cmd)
+    ss = to = t = None
+    for k, a in enumerate(cmd[:-1]):
+        if a == "-ss":
+            ss = _parse_time(cmd[k + 1])
+        elif a == "-to":
+            to = _parse_time(cmd[k + 1])
+        elif a == "-t":
+            t = _parse_time(cmd[k + 1])
+    if t:
+        return min(t, dur) if dur else t
+    if to:
+        start = ss or 0.0
+        # -ss przed -i przesuwa znaczniki czasu na 0, -to liczone jest wtedy od początku pliku.
+        return max(0.0, to - start)
+    if ss and dur and "-ss" in cmd[:i_idx]:
+        return max(0.0, dur - ss)
+    return dur
 
 
 def build_frame_type_filter(frame_type: str) -> str:
@@ -68,19 +113,22 @@ class FFmpegWorker(QThread):
         self.command = command
         self.total_duration = total_duration
         self._stop = False
+        self._proc = None
 
     def run(self):
         try:
-            self.progress.emit("$ " + " ".join(self.command))
+            self.progress.emit("$ " + format_command(self.command))
             p = subprocess.Popen(
                 self.command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                universal_newlines=True, encoding="utf-8",
-                errors="replace", bufsize=1
+                stdin=subprocess.PIPE, universal_newlines=True, encoding="utf-8",
+                errors="replace", bufsize=1, **no_window_kwargs()
             )
+            self._proc = p
+            # Tryb tekstowy traktuje też '\r' jako koniec linii, więc postęp
+            # ffmpeg (wypisywany z '\r') przychodzi na bieżąco.
             for line in p.stdout:
-                if self._stop:
-                    p.terminate()
-                    break
+                if not line.strip():
+                    continue
                 self.progress.emit(line.rstrip())
                 if self.total_duration > 0:
                     m = TIME_RE.search(line)
@@ -96,5 +144,24 @@ class FFmpegWorker(QThread):
             self.error.emit(f"Błąd: {e}")
 
     def stop(self):
-        """Zgłasza żądanie zatrzymania procesu."""
+        """
+        Zatrzymuje ffmpeg łagodnie (klawisz 'q'), dzięki czemu plik wyjściowy
+        zostaje poprawnie zamknięty. Gdy to nie zadziała w 5 s — kończy proces.
+        """
         self._stop = True
+        p = self._proc
+        if p is None or p.poll() is not None:
+            return
+        try:
+            p.stdin.write("q")
+            p.stdin.flush()
+        except Exception:
+            pass
+        import threading
+
+        def _kill_later():
+            try:
+                p.wait(timeout=5)
+            except Exception:
+                p.kill()
+        threading.Thread(target=_kill_later, daemon=True).start()
